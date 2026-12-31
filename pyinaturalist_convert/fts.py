@@ -94,6 +94,13 @@ Create table and index observations::
     >>> create_observation_fts_triggers()
     >>> index_observation_text(observations)
 
+Or, if observations are already saved in the ``observation`` table (e.g., with
+:py:func:`.save_observations`), index them directly from the database::
+
+    >>> from pyinaturalist_convert import index_observation_text_from_db
+
+    >>> index_observation_text_from_db()
+
 Search observations::
 
     >>> from pyinaturalist_convert import ObservationAutocompleter
@@ -118,9 +125,11 @@ Search observations::
     create_observation_fts_table
     create_observation_fts_triggers
     index_observation_text
+    index_observation_text_from_db
     load_fts_taxa
 """
 
+import json
 import re
 import sqlite3
 import threading
@@ -145,11 +154,16 @@ if TYPE_CHECKING:
 
 FTS5_SEPARATOR_CHARS = re.compile(r'[^\w\s]|_')
 
+# Matches IDs in a JSON array passed as a single query parameter, to avoid SQLite's limit on
+# the number of query parameters
+ID_FILTER_SQL = 'IN (SELECT ids.value FROM json_each(?) AS ids)'
+
 # Add extra text search prefix indexes to speed up searches for these prefix lengths
 TAXON_PREFIX_INDEXES = [2, 3, 4]
 OBS_PREFIX_INDEXES = [3, 4]
 
 OBS_FTS_TABLE = 'observation_fts'
+OBS_TABLE = 'observation'
 TAXON_FTS_TABLE = 'taxon_fts'
 
 TAXON_COUNT_RANK_FACTOR = 2.5
@@ -796,6 +810,8 @@ def create_observation_fts_table(db_path: PathOrStr = DB_PATH):
 
     * Automatic (sync with ``observation`` table): :py:func:`create_observation_fts_triggers`
     * Manual (with ``Observation`` objects): :py:func:`index_observation_text`
+    * Manual (with observations already saved in SQLite):
+      :py:func:`index_observation_text_from_db`
 
     Args:
         db_path: Path to SQLite database
@@ -884,7 +900,7 @@ def _create_observation_fts_trigger_sql() -> dict[str, str]:
     return {
         'observation_ai': (
             'CREATE TRIGGER IF NOT EXISTS observation_ai AFTER INSERT ON observation '
-            + f'BEGIN{_observation_fts_insert_statements("new")}END'
+            + f'BEGIN{_observation_fts_trigger_body()}END'
         ),
         'observation_au': (
             'CREATE TRIGGER IF NOT EXISTS observation_au AFTER UPDATE ON observation '
@@ -893,7 +909,7 @@ def _create_observation_fts_trigger_sql() -> dict[str, str]:
             'OR old.comments IS NOT new.comments '
             'OR old.identifications IS NOT new.identifications '
             + f'BEGIN\n  DELETE FROM {OBS_FTS_TABLE} WHERE observation_id = old.id;'
-            + f'{_observation_fts_insert_statements("new")}END'
+            + f'{_observation_fts_trigger_body()}END'
         ),
         'observation_ad': (
             'CREATE TRIGGER IF NOT EXISTS observation_ad AFTER DELETE ON observation '
@@ -933,21 +949,52 @@ def _create_taxon_fts_trigger_sql() -> dict[str, str]:
     }
 
 
-def _observation_fts_insert_statements(row: str) -> str:
-    return (
-        f'\n  INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field)\n'
-        f"    SELECT {row}.id, {row}.description, 1 WHERE {row}.description IS NOT NULL AND {row}.description != '';"
-        f'\n  INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field)\n'
-        f"    SELECT {row}.id, {row}.place_guess, 4 WHERE {row}.place_guess IS NOT NULL AND {row}.place_guess != '';"
-        f'\n  INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field)\n'
-        f"    SELECT {row}.id, json_extract(value, '$.body'), 2\n"
-        f"    FROM json_each(CASE WHEN json_valid({row}.comments) THEN {row}.comments ELSE '[]' END)\n"
-        "    WHERE json_extract(value, '$.body') IS NOT NULL AND json_extract(value, '$.body') != '';"
-        f'\n  INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field)\n'
-        f"    SELECT {row}.id, json_extract(value, '$.body'), 3\n"
-        f"    FROM json_each(CASE WHEN json_valid({row}.identifications) THEN {row}.identifications ELSE '[]' END)\n"
-        "    WHERE json_extract(value, '$.body') IS NOT NULL AND json_extract(value, '$.body') != '';\n"
-    )
+def _observation_fts_insert_statements(
+    from_table: bool = False, filter_ids: bool = False
+) -> list[str]:
+    """Get statements that index observation text into the observation FTS table.
+    Used both in triggers and for indexing observations already in the observation table.
+
+    Args:
+        from_table: Select all rows from the observation table, instead of the ``new`` row in a
+            trigger
+        filter_ids: Only select observations with IDs in a JSON array, passed as one query
+            parameter per statement. Requires ``from_table``.
+    """
+    row = OBS_TABLE if from_table else 'new'
+    insert_sql = f'INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field)'
+    id_filter_sql = f' AND {row}.id {ID_FILTER_SQL}' if filter_ids else ''
+
+    def text_column_sql(column: str, field: TextField) -> str:
+        from_sql = f' FROM {OBS_TABLE}' if from_table else ''
+        return (
+            f'{insert_sql}\n'
+            f'    SELECT {row}.id, {row}.{column}, {field.value}{from_sql}\n'
+            f"    WHERE {row}.{column} IS NOT NULL AND {row}.{column} != ''{id_filter_sql}"
+        )
+
+    def json_body_sql(column: str, field: TextField) -> str:
+        table_sql = f'{OBS_TABLE}, ' if from_table else ''
+        body = "json_extract(j.value, '$.body')"
+        return (
+            f'{insert_sql}\n'
+            f'    SELECT {row}.id, {body}, {field.value}\n'
+            f'    FROM {table_sql}json_each('
+            f"CASE WHEN json_valid({row}.{column}) THEN {row}.{column} ELSE '[]' END) AS j\n"
+            f"    WHERE {body} IS NOT NULL AND {body} != ''{id_filter_sql}"
+        )
+
+    return [
+        text_column_sql('description', TextField.DESCRIPTION),
+        text_column_sql('place_guess', TextField.PLACE),
+        json_body_sql('comments', TextField.COMMENT),
+        json_body_sql('identifications', TextField.IDENTIFICATION),
+    ]
+
+
+def _observation_fts_trigger_body() -> str:
+    statements = ''.join(f'\n  {sql};' for sql in _observation_fts_insert_statements())
+    return f'{statements}\n'
 
 
 def index_observation_text(observations: Sequence[Observation], db_path: PathOrStr = DB_PATH):
@@ -970,6 +1017,41 @@ def index_observation_text(observations: Sequence[Observation], db_path: PathOrS
             f'INSERT INTO {OBS_FTS_TABLE} (observation_id, text, field) VALUES (?, ?, ?)',
             chain.from_iterable(all_obs_strs),
         )
+        conn.commit()
+
+
+def index_observation_text_from_db(
+    observation_ids: Optional[Iterable[int]] = None, db_path: PathOrStr = DB_PATH
+) -> None:
+    """Index text for observations already saved in the ``observation`` table: descriptions,
+    places, comments, and identification comments.
+
+    This does the same thing as :py:func:`index_observation_text`, but directly in SQL, without
+    needing to load ``Observation`` objects first.
+
+    With ``observation_ids``, this replaces any previously indexed text for those observations,
+    including any IDs that are no longer in the ``observation`` table. Without it, the FTS table is
+    rebuilt from scratch. This also removes text indexed from ``Observation`` objects that were
+    never saved to the ``observation`` table.
+
+    Args:
+        observation_ids: Only index these observations (default: all saved observations)
+        db_path: Path to SQLite database
+    """
+    with sqlite3.connect(db_path) as conn:
+        if observation_ids is None:
+            logger.info('Rebuilding observation FTS table from all saved observations')
+            conn.execute(f'DELETE FROM {OBS_FTS_TABLE}')
+            for sql in _observation_fts_insert_statements(from_table=True):
+                conn.execute(sql)
+        else:
+            ids_json = json.dumps(list(observation_ids))
+            logger.info('Indexing observation text for selected saved observations')
+            conn.execute(
+                f'DELETE FROM {OBS_FTS_TABLE} WHERE observation_id {ID_FILTER_SQL}', [ids_json]
+            )
+            for sql in _observation_fts_insert_statements(from_table=True, filter_ids=True):
+                conn.execute(sql, [ids_json])
         conn.commit()
 
 

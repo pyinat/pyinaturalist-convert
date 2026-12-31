@@ -1,5 +1,6 @@
 import sqlite3
 from logging import getLogger
+from pathlib import Path
 from time import time
 
 import pytest
@@ -17,6 +18,7 @@ from pyinaturalist_convert.fts import (
     create_taxon_fts_table,
     create_taxon_fts_triggers,
     index_observation_text,
+    index_observation_text_from_db,
     load_fts_taxa,
 )
 from pyinaturalist_convert.sqlite import load_table
@@ -327,6 +329,112 @@ def test_observation_fts_triggers__update_unrelated_column(tmp_path):
         ).fetchall()
 
     assert rowids_before == rowids_after
+
+
+def _get_fts_rows(db_path: Path) -> list[tuple]:
+    with sqlite3.connect(db_path) as conn:
+        return conn.execute(
+            'SELECT observation_id, field, text FROM observation_fts ORDER BY 1, 2, 3'
+        ).fetchall()
+
+
+def _saved_observation_db(tmp_path: Path, observations: list[Observation]) -> Path:
+    """Create an observation table + observation_fts table (without sync triggers), and save
+    observations"""
+    db_path = tmp_path / 'obs.db'
+    create_tables(db_path)
+    create_observation_fts_table(db_path)
+    save_observations(observations, db_path=db_path)
+    return db_path
+
+
+def test_index_observation_text_from_db(tmp_path):
+    """Indexing saved observations with SQL should give the same results as indexing
+    Observation objects"""
+    obs_3 = Observation(
+        id=3,
+        comments=[
+            Comment(id=1, body='comment 1'),
+            Comment(id=2, body=''),
+            Comment(id=3, body='c3'),
+        ],
+        identifications=[Identification(id=4, body='ID 1'), Identification(id=5, body='ID 2')],
+    )
+    observations = [obs_1, obs_2, obs_3]
+    db_path = _saved_observation_db(tmp_path, observations)
+    assert _get_fts_rows(db_path) == []
+    index_observation_text_from_db(db_path=db_path)
+
+    expected_db_path = tmp_path / 'expected.db'
+    create_observation_fts_table(expected_db_path)
+    index_observation_text(observations, db_path=expected_db_path)
+
+    assert _get_fts_rows(db_path) == _get_fts_rows(expected_db_path)
+    assert len(_get_fts_rows(db_path)) == 12
+
+
+def test_index_observation_text_from_db__rebuild(tmp_path):
+    """Indexing all observations should rebuild the FTS table from scratch"""
+    db_path = _saved_observation_db(tmp_path, [obs_1, obs_2])
+    obs_unsaved = Observation(id=3, description='not saved')
+    obs_1_stale = Observation(id=1, description='stale description')
+    index_observation_text([obs_1_stale, obs_unsaved], db_path=db_path)
+
+    index_observation_text_from_db(db_path=db_path)
+    rows = _get_fts_rows(db_path)
+    assert (1, TextField.DESCRIPTION.value, 'stale description') not in rows
+    assert (1, TextField.DESCRIPTION.value, obs_1.description) in rows
+    assert {row[0] for row in rows} == {1, 2}
+
+    # Reindexing again should not create duplicates
+    index_observation_text_from_db(db_path=db_path)
+    assert _get_fts_rows(db_path) == rows
+
+
+@pytest.mark.parametrize(
+    'observation_ids',
+    [[1], [2], [1, 2], [999], [1, 999], [], range(1, 40_000)],
+    ids=['1', '2', '1,2', 'unsaved', 'saved+unsaved', 'empty', 'over_param_limit'],
+)
+def test_index_observation_text_from_db__by_id(tmp_path, observation_ids):
+    """Only the given observations should be reindexed, including removing stale text for IDs that
+    aren't saved"""
+    db_path = _saved_observation_db(tmp_path, [obs_1, obs_2])
+    stale = [Observation(id=i, description='stale') for i in (1, 2, 999)]
+    index_observation_text(stale, db_path=db_path)
+
+    index_observation_text_from_db(observation_ids, db_path=db_path)
+    rows = _get_fts_rows(db_path)
+    stale_ids = {row[0] for row in rows if row[2] == 'stale'}
+    reindexed_ids = {row[0] for row in rows if row[2] != 'stale'}
+    assert stale_ids == {1, 2, 999} - set(observation_ids)
+    assert reindexed_ids == {1, 2} & set(observation_ids)
+
+
+def test_index_observation_text_from_db__empty_and_malformed(tmp_path):
+    """Empty strings and malformed JSON should be skipped, same as with triggers"""
+    obs_empty = Observation(
+        id=1,
+        description='',
+        place_guess='',
+        comments=[Comment(body='')],
+        identifications=[Identification(body='')],
+    )
+    db_path = _saved_observation_db(tmp_path, [obs_empty])
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO observation (id, description, place_guess, comments, identifications)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (2, 'ok description', 'ok place', 'not-json', '{bad'),
+        )
+
+    index_observation_text_from_db(db_path=db_path)
+    assert _get_fts_rows(db_path) == [
+        (2, TextField.DESCRIPTION.value, 'ok description'),
+        (2, TextField.PLACE.value, 'ok place'),
+    ]
 
 
 def _taxon_fts_db(tmp_path):
