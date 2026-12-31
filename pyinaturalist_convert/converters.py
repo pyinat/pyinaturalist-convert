@@ -128,7 +128,7 @@ def _to_models(value: InputTypes, model: type[BaseModel] = Observation) -> Itera
     # If the value already contains model object(s), don't convert them to dicts and back to models
     if isinstance(value, BaseModel):
         return [value]
-    elif isinstance(value, Sequence) and isinstance(value[0], BaseModel):
+    elif isinstance(value, Sequence) and value and isinstance(value[0], BaseModel):
         return value
     else:
         return model.from_json_list(to_dicts(value))
@@ -136,19 +136,19 @@ def _to_models(value: InputTypes, model: type[BaseModel] = Observation) -> Itera
 
 def to_dicts(value: InputTypes) -> Iterable[dict]:
     """Convert any supported input type into a observation (or other record type) dicts"""
-    if not value:
-        return []
     if _is_dataframe(value):
         return _df_to_dicts(value)
+    if not value:
+        return []
     if isinstance(value, Dataset):
-        return value.dict
+        return [unflatten(row, splitter='dot') for row in value.dict]
     if isinstance(value, Response):
         value = value.json()
     if isinstance(value, dict) and 'results' in value:
         value = value['results']
     if isinstance(value, BaseModel):
         return [value.to_dict()]
-    elif isinstance(value, Sequence) and isinstance(value[0], BaseModel):
+    elif isinstance(value, Sequence) and value and isinstance(value[0], BaseModel):
         return [v.to_dict() for v in value]
     elif isinstance(value, Sequence):
         return value

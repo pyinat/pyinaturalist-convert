@@ -27,6 +27,7 @@
     load_odp_users
 """
 
+import sqlite3
 from pathlib import Path
 from typing import Optional
 
@@ -159,6 +160,10 @@ def load_odp_taxa(
             progress=progress,
             fast=True,
         )
+
+    # ODP ancestry is '/'-separated, but ancestor_ids is stored as comma-separated
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE taxon SET ancestor_ids = REPLACE(ancestor_ids, '/', ',')")
 
 
 def load_odp_users(

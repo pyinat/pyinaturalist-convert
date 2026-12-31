@@ -108,10 +108,8 @@ directory = 'test-reports'
 
 [tool.coverage.run]
 branch = true
+concurrency = ['multiprocessing']
 source = ['pyinaturalist_convert']
-omit = [
-    'pyinaturalist_convert/download.py',
-]
 [tool.coverage.report]
 exclude_lines = ['pragma: no cover', 'if TYPE_CHECKING:', 'except ImportError:']
 

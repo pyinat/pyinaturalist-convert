@@ -170,10 +170,13 @@ def _format_export(df: 'DataFrame') -> 'DataFrame':
     df = df.rename(columns={col: _rename_column(col) for col in sorted(df.columns)})
     df = _format_columns(df)
 
-    # Convert datetimes
-    df['observed_on'] = df['observed_on_string'].apply(lambda x: try_datetime(x) or x)
-    df['created_at'] = df['created_at'].apply(lambda x: try_datetime(x) or x)
-    df['updated_at'] = df['updated_at'].apply(lambda x: try_datetime(x) or x)
+    # Convert datetimes. Use object dtype, since pandas will otherwise try to convert results back to
+    # pyarrow, which fails for some tzinfo types (e.g., dateutil's tzlocal)
+    df['observed_on'] = (
+        df['observed_on_string'].astype(object).apply(lambda x: try_datetime(x) or x)
+    )
+    df['created_at'] = df['created_at'].astype(object).apply(lambda x: try_datetime(x) or x)
+    df['updated_at'] = df['updated_at'].astype(object).apply(lambda x: try_datetime(x) or x)
 
     # Fill out taxon name and rank
     df['taxon.rank'] = df.apply(_get_min_rank, axis=1)

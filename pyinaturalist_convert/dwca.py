@@ -249,7 +249,8 @@ def _cleanup_observations(db_path: PathOrStr = DB_PATH):
 
         logger.debug('Formatting captive/wild status')
         conn.execute("UPDATE observation SET captive=FALSE WHERE captive='wild'")
-        conn.execute('UPDATE observation SET captive=TRUE WHERE captive IS NOT FALSE')
+        # Any other non-empty value means captive; empty values (NULL) mean unknown
+        conn.execute('UPDATE observation SET captive=TRUE WHERE captive != FALSE')
 
 
 def _get_obs_column_map(fields: list[str]) -> dict[str, str]:

@@ -1,8 +1,10 @@
 from csv import DictReader
 from datetime import datetime
+from unittest.mock import Mock
 
 import pytest
 from pyinaturalist import Observation, Taxon, User
+from requests import Response
 
 from pyinaturalist_convert.converters import (
     _strip_tzinfo,
@@ -11,6 +13,9 @@ from pyinaturalist_convert.converters import (
     to_csv,
     to_dataframe,
     to_dataset,
+    to_dicts,
+    to_observations,
+    to_taxa,
 )
 from pyinaturalist_convert.db import create_tables, save_observations
 from pyinaturalist_convert.dwc import to_dwc
@@ -29,6 +34,61 @@ def test_read_formats(file_type):
     assert isinstance(obs.created_at, datetime)
     assert isinstance(obs.taxon, Taxon)
     assert isinstance(obs.user, User)
+
+
+def _sample_observations():
+    return Observation.from_json_list(load_sample_data('observation.json'))
+
+
+@pytest.mark.parametrize(
+    'get_input',
+    [
+        lambda: load_sample_data('observation.json'),
+        lambda: load_sample_data('observation.json')['results'],
+        lambda: load_sample_data('observation.json')['results'][0],
+        lambda: Mock(spec=Response, **{'json.return_value': load_sample_data('observation.json')}),
+        lambda: _sample_observations()[0],
+        lambda: _sample_observations(),
+        lambda: to_dataframe(_sample_observations()),
+        lambda: to_dataset(_sample_observations()),
+    ],
+    ids=[
+        'response_json',
+        'list_of_dicts',
+        'dict',
+        'response',
+        'observation',
+        'list_of_observations',
+        'dataframe',
+        'dataset',
+    ],
+)
+def test_to_observations(get_input):
+    observations = list(to_observations(get_input()))
+    assert len(observations) == 1
+    obs = observations[0]
+    assert isinstance(obs, Observation)
+    assert obs.id == 45524803
+    assert obs.taxon.id == 48978
+    assert obs.location == (32.8430971478, -117.2815829044)
+
+
+@pytest.mark.parametrize(
+    'value',
+    [None, [], {}, {'results': []}, {'total_results': 0, 'results': []}],
+    ids=['none', 'list', 'dict', 'response_json', 'response_json_with_total'],
+)
+def test_to_observations__empty(value):
+    assert list(to_observations(value)) == []
+    assert list(to_dicts(value)) == []
+
+
+def test_to_taxa():
+    taxa = list(to_taxa(load_sample_data('get_taxa_by_id.json')))
+    assert len(taxa) == 1
+    assert isinstance(taxa[0], Taxon)
+    assert taxa[0].id == 48978
+    assert taxa[0].name == 'Dirona picta'
 
 
 def test_read__dwc(tmp_path):

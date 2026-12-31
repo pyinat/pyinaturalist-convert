@@ -100,8 +100,6 @@ def aggregate_taxon_db(
             max_workers=max_workers,
         )
         progress.log(f'Completed taxonomy aggregation in {time() - start:.2f}s')
-    except Exception as e:
-        logger.exception(e)
     finally:
         progress.stop()
     return df

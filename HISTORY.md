@@ -4,6 +4,11 @@
 
 - Add `fts.index_observation_text_from_db()` to index text for existing observations in db
 - Update FTS queries to split input on non-word chars, i.e. treat them as separators instead of removing them
+- Fix `odp.load_odp_tables()` extracting the Open Data archive into a subdirectory instead of a flat directory
+- Fix `odp.load_odp_taxa()` storing `/`-separated ancestor IDs, which caused errors when reading taxa from the db
+- Fix `dwca.load_dwca_observations()` to keep empty values as unknown (`NULL`) instead of `True`
+- Fix `taxonomy.aggregate_taxon_db()` hiding the original error when aggregation fails
+- Fix `to_observations()` with a DataFrame, `tablib.Dataset` (nested fields were dropped), or empty list
 
 ## 0.9.1 (2026-09-16)
 
