@@ -1,7 +1,7 @@
 """Helper utilities for downloading and extracting files, with progress bars"""
 
 import subprocess
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from io import FileIO
@@ -9,7 +9,7 @@ from logging import getLogger
 from os.path import basename, getsize
 from pathlib import Path
 from shutil import copyfileobj, which
-from tarfile import TarFile
+from tarfile import TarFile, TarInfo
 from time import time
 from typing import Optional
 from zipfile import ZipFile
@@ -41,10 +41,17 @@ JOB_REFRESH_RATE = 1
 class FlatTarFile(TarFile):
     """Extracts all archive contents to a flat base directory, ignoring archive subdirectories"""
 
-    def extract(self, member, path='', **kwargs):
-        if member.isfile():
-            member.name = basename(member.name)
-            super().extract(member, path, **kwargs)
+    def extractall(self, path='.', members=None, **kwargs):
+        # Python 3.12+ extractall() no longer calls extract(), so members are renamed here instead
+        members = self if members is None else members
+        super().extractall(path, members=self._flatten(members), **kwargs)
+
+    @staticmethod
+    def _flatten(members: Iterable[TarInfo]) -> Iterator[TarInfo]:
+        for member in members:
+            if member.isfile():
+                member.name = basename(member.name)
+                yield member
 
 
 class ProgressIO(FileIO):
@@ -363,7 +370,7 @@ def get_progress_spinner(description: str = 'Loading') -> Progress:
 def count_lines(filename: PathOrStr) -> int:
     """Count the number of lines in a file. Use `wc` or `polars` if available; otherwise python."""
     if which('wc'):
-        _count_lines_wc(filename)
+        return _count_lines_wc(filename)
     try:
         return _count_lines_polars(filename)
     except ImportError:

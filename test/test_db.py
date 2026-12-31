@@ -332,3 +332,38 @@ def test_save_taxa__partial(tmp_path):
     results = list(get_db_taxa(db_path))
     assert results[0].preferred_common_name == 'Birds'
     assert results[0]._partial is False
+
+
+@pytest.mark.parametrize(
+    'ids, expected_ids',
+    [(None, [1, 2, 3]), ([1, 3], [1, 3]), ([2], [2]), ([4], [])],
+)
+def test_get_db_observations__ids(tmp_path, ids, expected_ids):
+    db_path = tmp_path / 'observations.db'
+    create_tables(db_path)
+    save_observations([Observation(id=i) for i in [1, 2, 3]], db_path=db_path)
+
+    results = get_db_observations(db_path, ids=ids)
+    assert sorted(obs.id for obs in results) == expected_ids
+
+
+@pytest.mark.parametrize(
+    'ids, accept_partial, expected_ids',
+    [
+        (None, True, [1, 2, 3]),
+        (None, False, [1, 3]),
+        ([1, 2], True, [1, 2]),
+        ([1, 2], False, [1]),
+        ([4], True, []),
+    ],
+)
+def test_get_db_taxa__filters(tmp_path, ids, accept_partial, expected_ids):
+    db_path = tmp_path / 'observations.db'
+    create_tables(db_path)
+    save_taxa(
+        [Taxon(id=1, name='a'), Taxon(id=2, name='b', partial=True), Taxon(id=3, name='c')],
+        db_path=db_path,
+    )
+
+    results = get_db_taxa(db_path, ids=ids, accept_partial=accept_partial)
+    assert sorted(taxon.id for taxon in results) == expected_ids
