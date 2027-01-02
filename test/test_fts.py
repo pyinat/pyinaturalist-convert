@@ -168,6 +168,8 @@ def test_observation_text_search__limit(tmp_path):
 
     oa = ObservationAutocompleter(db_path=db_path, limit=2)
     assert len(oa.search('test')) == 2
+    oa.limit = 1
+    assert len(oa.search('test')) == 1
     oa.limit = -1
     assert len(oa.search('test')) == 3
 
