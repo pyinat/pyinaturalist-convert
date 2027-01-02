@@ -715,7 +715,7 @@ class ObservationAutocompleter:
             placeholders = ','.join('?' for _ in fields)
             query += f'AND field IN ({placeholders}) '
             params += [t.value for t in fields]
-        if self.limit > 1:
+        if self.limit > 0:
             query += 'ORDER BY rank LIMIT ?'
             params += [self.limit]
 
